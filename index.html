@@ -1,0 +1,1033 @@
+<!DOCTYPE html>
+<!--
+================================================================
+ 婚禮入場登記系統｜邱顯毅 & 林宜貞 2027.01.17
+================================================================
+ 兩種模式：
+ 1. 示範模式：FIREBASE_CONFIG 留空時啟用。資料存在這台裝置的瀏覽器裡，
+    只能單機使用，適合先測試操作流程。
+ 2. 同步模式：填入 FIREBASE_CONFIG 後啟用。需要登入，多台裝置即時同步。
+
+ Firebase 設定步驟：
+ 1. 到 https://console.firebase.google.com 建立專案。
+ 2. 「專案設定 → 一般 → 你的應用程式」新增 Web App，
+    把 firebaseConfig 的內容貼到下方的 FIREBASE_CONFIG。
+ 3. 「Authentication → Sign-in method」啟用「電子郵件/密碼」，
+    在「Users」手動新增接待人員帳號（例如 staff@example.com）。
+ 4. 「Firestore Database」建立資料庫，選擇離台灣近的區域（例如 asia-east1）。
+ 5. 「Firestore → 規則」貼上以下內容並發布。請把信箱換成你在第 3 步建立的帳號。
+    只寫「request.auth != null」不夠安全，因為任何人都能自行註冊帳號。
+
+    rules_version = '2';
+    service cloud.firestore {
+      match /databases/{database}/documents {
+        match /guests/{id} {
+          allow read, write: if request.auth != null
+            && request.auth.token.email in ['staff@example.com', 'staff2@example.com'];
+        }
+      }
+    }
+
+ 6. 登入後，在右上角「設定」中用「上傳範例資料」或「匯入 CSV」建立賓客名單。
+
+ CSV 格式（第一列為標題，順序不限）：
+   姓名,桌號,桌名,分類,電話,人數
+   戴研修&陳宜萱,2,百合桌,男方同學,0912-000-005,
+   王大明,1,玫瑰桌,親友,0912-000-001,2
+ ・同一組的多位賓客用 & 連接姓名（也可用 、或 +），系統會自動算成多人。
+ ・「人數」可省略；填的數字比姓名多時，多出來的會顯示為「王大明 的同伴」。
+================================================================
+-->
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#FBF8F3">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="入場登記">
+<meta name="robots" content="noindex, nofollow">
+<title>婚禮入場登記</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Serif+TC:wght@500;600&family=Noto+Sans+TC:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@2.47.0/tabler-icons.min.css">
+<style>
+:root{
+  --bg:#FBF8F3; --card:#FFFFFF; --ink:#3B2F2F; --muted:#8A7B74; --line:#EADFD3;
+  --gold:#B8935A; --gold-dark:#8C6A36; --gold-soft:#F4EBDD;
+  --rose:#C9768F; --rose-soft:#FBEFF2;
+  --green:#3F8662; --green-soft:#E6F3EC;
+  --amber:#B7791F; --amber-soft:#FBF1DF;
+  --red:#B4474B; --red-soft:#FBEAEA;
+  --radius:14px; --nav-h:64px;
+  --safe-b:env(safe-area-inset-bottom,0px); --safe-t:env(safe-area-inset-top,0px);
+}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{background:var(--bg)}
+body{font-family:'Noto Sans TC',-apple-system,'PingFang TC',sans-serif;color:var(--ink);font-size:15px;line-height:1.5;
+  min-height:100vh;min-height:100dvh;-webkit-font-smoothing:antialiased;touch-action:manipulation}
+button{font-family:inherit;font-size:inherit;color:inherit;background:none;border:none;cursor:pointer}
+input{font-family:inherit;font-size:16px;color:var(--ink)}
+.serif{font-family:'Noto Serif TC',serif}
+.hidden{display:none!important}
+
+/* Header */
+.header{position:sticky;top:0;z-index:20;background:rgba(255,255,255,.94);backdrop-filter:saturate(1.4) blur(10px);
+  -webkit-backdrop-filter:saturate(1.4) blur(10px);border-bottom:1px solid var(--line);padding:calc(var(--safe-t) + 12px) 16px 12px}
+.header-row{display:flex;align-items:center;justify-content:space-between;gap:12px;max-width:1180px;margin:0 auto}
+.title-block{min-width:0}
+.title-deco{color:var(--gold);font-size:11px;letter-spacing:6px}
+.couple{font-size:19px;font-weight:600;letter-spacing:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.date{font-size:12px;color:var(--muted);letter-spacing:2px}
+.header-actions{display:flex;align-items:center;gap:8px;flex-shrink:0}
+.sync{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);padding:6px 10px;border:1px solid var(--line);border-radius:999px;background:#fff}
+.sync .dot{width:8px;height:8px;border-radius:50%;background:var(--muted)}
+.sync.ok .dot{background:var(--green)} .sync.pending .dot{background:var(--amber)} .sync.offline .dot{background:var(--red)} .sync.demo .dot{background:var(--gold)}
+.icon-btn{width:44px;height:44px;border-radius:12px;display:inline-flex;align-items:center;justify-content:center;font-size:22px;color:var(--gold-dark);border:1px solid var(--line);background:#fff}
+.icon-btn:active{background:var(--gold-soft)}
+
+/* Stats */
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;max-width:1180px;margin:12px auto 0;padding:0 16px}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 8px;text-align:center}
+.stat-num{font-family:'Noto Serif TC',serif;font-size:22px;font-weight:600;color:var(--gold-dark);line-height:1.2}
+.stat-num.green{color:var(--green)}
+.stat-label{font-size:11px;color:var(--muted);letter-spacing:1px}
+.progress{height:6px;background:var(--gold-soft);border-radius:99px;overflow:hidden;max-width:1180px;margin:10px auto 0;}
+.progress-wrap{padding:0 16px}
+.progress-fill{height:100%;width:0;background:linear-gradient(90deg,var(--gold),var(--rose));border-radius:99px;transition:width .5s ease}
+
+/* Layout */
+.main{max-width:1180px;margin:0 auto;padding:16px;display:grid;gap:16px;
+  grid-template-columns:minmax(0,1fr) 360px;grid-template-areas:"checkin list" "map list";align-items:start}
+#viewCheckin{grid-area:checkin} #viewMap{grid-area:map} #viewList{grid-area:list;position:sticky;top:96px}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:16px}
+.panel-title{font-size:12px;letter-spacing:2px;color:var(--muted);display:flex;align-items:center;gap:8px;margin-bottom:12px}
+.panel-title::after{content:'';flex:1;height:1px;background:var(--line)}
+
+/* Search */
+.search{position:relative}
+.search i{position:absolute;left:14px;top:50%;transform:translateY(-50%);font-size:20px;color:var(--muted)}
+.search input{width:100%;height:52px;padding:0 44px 0 44px;border:1.5px solid var(--line);border-radius:12px;background:#fff;outline:none;transition:border-color .2s}
+.search input:focus{border-color:var(--gold)}
+.search .clear{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:40px;height:40px;border-radius:10px;font-size:18px;color:var(--muted);display:flex;align-items:center;justify-content:center}
+.hint{font-size:12px;color:var(--muted);margin-top:8px}
+.results{margin-top:10px;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.result{display:flex;align-items:center;gap:12px;width:100%;min-height:56px;padding:10px 14px;text-align:left;border-bottom:1px solid var(--gold-soft)}
+.result:last-child{border-bottom:none}
+.result:active{background:var(--gold-soft)}
+.result .r-main{flex:1;min-width:0}
+.result .r-name{font-weight:500;font-size:16px}
+.result .r-sub{font-size:12px;color:var(--muted)}
+.empty{text-align:center;color:var(--muted);font-size:14px;padding:22px 12px}
+.empty i{display:block;font-size:30px;margin-bottom:6px;color:var(--line)}
+
+/* Pills */
+.pill{display:inline-flex;align-items:center;gap:4px;font-size:12px;padding:3px 9px;border-radius:999px;white-space:nowrap}
+.pill.gold{background:var(--gold-soft);color:var(--gold-dark)}
+.pill.green{background:var(--green-soft);color:var(--green)}
+.pill.muted{background:#F3EFEA;color:var(--muted)}
+
+/* Selected guest */
+.guest-card{margin-top:14px;border:1.5px solid var(--gold);border-radius:var(--radius);padding:16px;background:linear-gradient(180deg,#FFFDF9,#fff)}
+.guest-card.done{border-color:var(--green);background:linear-gradient(180deg,#F6FBF8,#fff)}
+.gc-top{display:flex;align-items:flex-start;gap:12px}
+.avatar{width:48px;height:48px;border-radius:50%;flex-shrink:0;display:flex;align-items:center;justify-content:center;
+  font-family:'Noto Serif TC',serif;font-size:19px;font-weight:600;background:var(--gold-soft);color:var(--gold-dark);border:1px solid var(--gold)}
+.avatar.sm{width:36px;height:36px;font-size:15px}
+.avatar.done{background:var(--green-soft);color:var(--green);border-color:var(--green)}
+.gc-name{font-family:'Noto Serif TC',serif;font-size:22px;font-weight:600;line-height:1.3}
+.gc-meta{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.gc-table{margin-top:14px;display:flex;align-items:center;gap:12px;padding:12px;border-radius:12px;background:var(--rose-soft)}
+.gc-table .num{width:52px;height:52px;border-radius:50%;background:#fff;border:2px solid var(--rose);color:var(--rose);
+  display:flex;align-items:center;justify-content:center;font-family:'Noto Serif TC',serif;font-size:22px;font-weight:600;flex-shrink:0}
+.gc-table .t-name{font-size:18px;font-weight:600}
+.gc-table .t-sub{font-size:12px;color:var(--muted)}
+.gc-actions{display:grid;grid-template-columns:1fr auto;gap:10px;margin-top:14px}
+.btn{height:52px;border-radius:12px;font-size:16px;font-weight:500;letter-spacing:2px;display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:0 18px}
+.btn.primary{background:var(--gold-dark);color:#fff}
+.btn.primary:active{background:var(--gold)}
+.btn.success{background:var(--green-soft);color:var(--green);cursor:default}
+.btn.outline{border:1.5px solid var(--line);background:#fff;color:var(--ink)}
+.btn.outline:active{background:var(--gold-soft)}
+.btn.danger{border:1.5px solid #F0CFD0;background:#fff;color:var(--red)}
+.btn.sm{height:40px;font-size:14px;letter-spacing:1px;padding:0 14px}
+.btn[disabled]{opacity:.55;cursor:not-allowed}
+.phone-row{display:flex;align-items:center;gap:10px;margin-top:12px;padding:10px 12px;border:1px solid var(--line);border-radius:12px}
+.phone-row .ph{flex:1;font-size:16px;letter-spacing:.5px}
+.phone-row .ph.none{color:var(--muted);font-size:14px}
+.call-btn{display:inline-flex;align-items:center;gap:6px;height:40px;padding:0 14px;border-radius:10px;background:var(--green);color:#fff;font-size:14px;text-decoration:none;font-weight:500}
+.done-note{margin-top:10px;font-size:13px;color:var(--green);display:flex;align-items:center;gap:6px}
+.gc-foot{display:flex;justify-content:space-between;gap:10px;margin-top:10px}
+.link-btn{font-size:14px;color:var(--muted);padding:8px 4px;display:inline-flex;align-items:center;gap:4px}
+.link-btn.red{color:var(--red)}
+
+/* Seat map */
+.stage{background:var(--gold-soft);border:1px solid var(--gold);color:var(--gold-dark);text-align:center;border-radius:10px;padding:10px;font-size:13px;letter-spacing:4px;margin-bottom:16px}
+.tables{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:12px}
+.tbl{display:flex;flex-direction:column;align-items:center;gap:4px;padding:10px 4px;border-radius:12px;border:1.5px solid transparent;transition:transform .2s}
+.tbl:active{background:var(--gold-soft)}
+.ring{width:64px;height:64px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+  background:conic-gradient(var(--green) var(--p), var(--line) 0)}
+.ring-in{width:52px;height:52px;border-radius:50%;background:#fff;display:flex;align-items:center;justify-content:center;
+  font-family:'Noto Serif TC',serif;font-size:19px;font-weight:600;color:var(--gold-dark)}
+.tbl .t-name{font-size:13px;font-weight:500}
+.tbl .t-count{font-size:12px;color:var(--muted)}
+.tbl .t-count b{color:var(--green);font-weight:600}
+.tbl.full .ring-in{background:var(--green-soft);color:var(--green)}
+.tbl.hl{border-color:var(--rose);background:var(--rose-soft);animation:pulse 1s ease 2}
+.tbl.hl .ring-in{color:var(--rose)}
+@keyframes pulse{50%{transform:scale(1.07)}}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin-top:14px}
+.legend span{display:inline-flex;align-items:center;gap:5px}
+.legend i{width:10px;height:10px;border-radius:50%;display:inline-block}
+
+/* List */
+.seg{display:grid;grid-template-columns:repeat(3,1fr);background:#F3EFEA;border-radius:10px;padding:3px;margin-bottom:10px}
+.seg button{height:38px;border-radius:8px;font-size:13px;color:var(--muted)}
+.seg button.on{background:#fff;color:var(--gold-dark);font-weight:500;box-shadow:0 1px 3px rgba(60,40,20,.08)}
+.filter{width:100%;height:42px;border:1px solid var(--line);border-radius:10px;padding:0 12px;outline:none;margin-bottom:6px;background:#fff}
+.filter:focus{border-color:var(--gold)}
+.list{max-height:calc(100vh - 330px);overflow-y:auto;-webkit-overflow-scrolling:touch}
+.row{display:flex;align-items:center;gap:10px;width:100%;padding:10px 2px;border-bottom:1px solid var(--gold-soft);text-align:left;min-height:56px}
+.row:last-child{border-bottom:none}
+.row:active{background:var(--gold-soft)}
+.row .r-main{flex:1;min-width:0}
+.row .r-name{font-weight:500}
+.row .r-sub{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .r-time{font-size:12px;color:var(--muted);text-align:right;flex-shrink:0}
+.row .r-time i{color:var(--green);font-size:18px;display:block}
+
+/* Bottom nav (phone only) */
+.bottom-nav{display:none}
+
+/* Sheet */
+.backdrop{position:fixed;inset:0;background:rgba(40,28,20,.38);z-index:50;display:flex;align-items:center;justify-content:center;padding:20px;animation:fade .2s}
+.sheet{background:#fff;border-radius:18px;width:100%;max-width:480px;max-height:86vh;display:flex;flex-direction:column;overflow:hidden;animation:pop .22s ease}
+.sheet-head{display:flex;align-items:center;justify-content:space-between;padding:16px 16px 12px;border-bottom:1px solid var(--line)}
+.sheet-head h3{font-family:'Noto Serif TC',serif;font-size:18px;font-weight:600}
+.sheet-head p{font-size:12px;color:var(--muted)}
+.sheet-body{padding:12px 16px calc(16px + var(--safe-b));overflow-y:auto;-webkit-overflow-scrolling:touch}
+.sheet-row{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--gold-soft)}
+.sheet-row:last-child{border-bottom:none}
+.sheet-row.flash{animation:flash 1.6s ease}
+@keyframes flash{0%,40%{background:var(--green-soft)}100%{background:transparent}}
+.sheet-row .r-main{flex:1;min-width:0}
+.sheet-row .r-name{font-weight:500}
+.sheet-row .r-sub{font-size:12px;color:var(--muted)}
+.mini-call{width:40px;height:40px;border-radius:10px;border:1px solid var(--line);display:inline-flex;align-items:center;justify-content:center;color:var(--green);font-size:19px;text-decoration:none;flex-shrink:0}
+.tool{padding:14px 0;border-bottom:1px solid var(--gold-soft)}
+.tool:last-child{border-bottom:none}
+.tool h4{font-size:15px;font-weight:600;margin-bottom:4px}
+.tool p{font-size:13px;color:var(--muted);margin-bottom:10px}
+.tool .btns{display:flex;flex-wrap:wrap;gap:8px}
+.tool input[type=text]{width:100%;height:44px;border:1px solid var(--line);border-radius:10px;padding:0 12px;outline:none}
+@keyframes fade{from{opacity:0}} @keyframes pop{from{transform:translateY(12px);opacity:0}}
+@keyframes up{from{transform:translateY(100%)}}
+
+/* Login */
+.login{position:fixed;inset:0;z-index:80;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:24px}
+.login-card{width:100%;max-width:380px;background:#fff;border:1px solid var(--line);border-radius:20px;padding:28px 22px;text-align:center}
+.login-card .couple{font-size:22px;white-space:normal}
+.login-card form{margin-top:22px;display:grid;gap:10px;text-align:left}
+.login-card label{font-size:13px;color:var(--muted)}
+.login-card input{width:100%;height:50px;border:1.5px solid var(--line);border-radius:12px;padding:0 14px;outline:none}
+.login-card input:focus{border-color:var(--gold)}
+.login-err{color:var(--red);font-size:13px;min-height:18px}
+.boot{position:fixed;inset:0;z-index:90;background:var(--bg);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;color:var(--muted)}
+.spinner{width:28px;height:28px;border:3px solid var(--gold-soft);border-top-color:var(--gold);border-radius:50%;animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* Toast */
+.confirm-wrap{z-index:70;align-items:center!important;padding:20px!important}
+.confirm{background:#fff;border-radius:18px;width:100%;max-width:360px;padding:22px 18px 18px;text-align:center;animation:pop .2s ease}
+.confirm h3{font-family:'Noto Serif TC',serif;font-size:18px;font-weight:600;margin-bottom:8px}
+.confirm p{font-size:14px;color:var(--muted);line-height:1.6;white-space:pre-line}
+.confirm .btns{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:18px}
+.btn.danger-solid{background:var(--red);color:#fff}
+.members{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.member{display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:0 14px;border-radius:12px;border:1.5px solid var(--line);background:#fff;font-size:15px;color:var(--muted)}
+.member i{font-size:20px}
+.member.on{border-color:var(--gold);color:var(--ink);background:var(--gold-soft)}
+.member.on i{color:var(--gold-dark)}
+.member.done{border-color:var(--green-soft);background:var(--green-soft);color:var(--green);cursor:default}
+.member small{font-size:11px}
+.pill.amber{background:var(--amber-soft);color:var(--amber)}
+.pick-hint{font-size:12px;color:var(--muted);margin-top:8px}
+.toast{position:fixed;left:50%;top:calc(var(--safe-t) + 14px);transform:translate(-50%,-140%);z-index:100;background:var(--green);color:#fff;
+  padding:12px 20px;border-radius:12px;font-size:15px;max-width:calc(100vw - 32px);box-shadow:0 8px 24px rgba(40,28,20,.18);transition:transform .3s ease;pointer-events:none;text-align:center}
+.toast.show{transform:translate(-50%,0)} .toast.err{background:var(--red)} .toast.info{background:var(--gold-dark)}
+
+/* iPad portrait (820px) */
+@media (max-width:1023px) and (min-width:768px){
+  .main{grid-template-columns:minmax(0,1fr) 320px}
+  .tables{grid-template-columns:repeat(auto-fill,minmax(88px,1fr))}
+}
+
+/* Phone (iPhone 13: 390px) */
+@media (max-width:767px){
+  body{padding-bottom:calc(var(--nav-h) + var(--safe-b))}
+  .header{padding:calc(var(--safe-t) + 8px) 14px 10px}
+  .couple{font-size:17px;letter-spacing:1px}
+  .title-deco{display:none}
+  .sync .label{display:none}
+  .sync{padding:0;width:44px;height:44px;justify-content:center;border-radius:12px}
+  .stats{padding:0 14px;gap:6px;margin-top:10px}
+  .stat{padding:8px 4px}
+  .stat-num{font-size:19px}
+  .stat-label{font-size:10px;letter-spacing:0}
+  .progress-wrap{padding:0 14px}
+  .main{display:block;padding:12px 14px}
+  .view{display:none}
+  body[data-view="checkin"] #viewCheckin,
+  body[data-view="map"] #viewMap,
+  body[data-view="list"] #viewList{display:block}
+  #viewList{position:static}
+  .panel{padding:14px;border-radius:14px}
+  .list{max-height:none;overflow:visible}
+  .tables{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+  .bottom-nav{display:grid;grid-template-columns:repeat(3,1fr);position:fixed;left:0;right:0;bottom:0;z-index:30;
+    height:calc(var(--nav-h) + var(--safe-b));padding-bottom:var(--safe-b);background:rgba(255,255,255,.96);
+    backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-top:1px solid var(--line)}
+  .bottom-nav button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:11px;color:var(--muted);position:relative}
+  .bottom-nav button i{font-size:24px}
+  .bottom-nav button.on{color:var(--gold-dark);font-weight:500}
+  .bottom-nav .badge{position:absolute;top:6px;left:calc(50% + 8px);background:var(--green);color:#fff;font-size:10px;border-radius:99px;padding:0 6px;line-height:16px}
+  .backdrop{align-items:flex-end;padding:0}
+  .sheet{border-radius:18px 18px 0 0;max-width:none;max-height:88vh;animation:up .25s ease}
+  .toast{top:calc(var(--safe-t) + 10px)}
+}
+</style>
+</head>
+<body data-view="checkin">
+
+<div class="boot" id="boot"><div class="spinner"></div><div>載入中…</div></div>
+
+<div class="login hidden" id="login">
+  <div class="login-card">
+    <div class="title-deco">✦ ✦ ✦</div>
+    <div class="couple serif" id="loginCouple"></div>
+    <div class="date" id="loginDate"></div>
+    <form id="loginForm" autocomplete="on">
+      <label for="loginEmail">接待人員帳號</label>
+      <input id="loginEmail" type="email" autocomplete="username" inputmode="email" required>
+      <label for="loginPass">密碼</label>
+      <input id="loginPass" type="password" autocomplete="current-password" required>
+      <div class="login-err" id="loginErr"></div>
+      <button class="btn primary" type="submit" id="loginBtn">登入</button>
+    </form>
+  </div>
+</div>
+
+<header class="header">
+  <div class="header-row">
+    <div class="title-block">
+      <div class="title-deco">✦ 婚 禮 入 場 登 記 ✦</div>
+      <div class="couple serif" id="couple"></div>
+      <div class="date" id="date"></div>
+    </div>
+    <div class="header-actions">
+      <div class="sync demo" id="sync" title=""><span class="dot"></span><span class="label" id="syncLabel">示範模式</span></div>
+      <button class="icon-btn" data-action="open-tools" aria-label="設定"><i class="ti ti-settings"></i></button>
+    </div>
+  </div>
+</header>
+
+<section class="stats" id="stats"></section>
+<div class="progress-wrap"><div class="progress"><div class="progress-fill" id="progressFill"></div></div></div>
+
+<main class="main">
+  <section class="view panel" id="viewCheckin">
+    <div class="panel-title">搜尋賓客</div>
+    <div class="search">
+      <i class="ti ti-search" aria-hidden="true"></i>
+      <input id="searchInput" type="search" placeholder="輸入姓名、電話或桌名" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+      <button class="clear hidden" id="searchClear" data-action="clear-search" aria-label="清除"><i class="ti ti-x"></i></button>
+    </div>
+    <div class="hint" id="searchHint">可以只輸入部分姓名，或電話末三碼以上</div>
+    <div id="results"></div>
+    <div id="selected"></div>
+  </section>
+
+  <section class="view panel" id="viewMap">
+    <div class="panel-title">座位圖</div>
+    <div class="stage">主 舞 台 ♦ 新 人 席</div>
+    <div class="tables" id="tables"></div>
+    <div class="legend">
+      <span><i style="background:var(--green)"></i>已入場比例</span>
+      <span><i style="background:var(--rose)"></i>目前查詢的桌次</span>
+      <span>點桌子可查看該桌名單</span>
+    </div>
+  </section>
+
+  <section class="view panel" id="viewList">
+    <div class="panel-title">賓客名單</div>
+    <div class="seg" id="seg">
+      <button data-action="list-tab" data-tab="checked" class="on">已報到</button>
+      <button data-action="list-tab" data-tab="pending">未到</button>
+      <button data-action="list-tab" data-tab="all">全部</button>
+    </div>
+    <input class="filter" id="listFilter" type="search" placeholder="篩選名單" autocomplete="off">
+    <div class="list" id="list"></div>
+  </section>
+</main>
+
+<nav class="bottom-nav" id="bottomNav">
+  <button data-action="nav" data-view="checkin" class="on"><i class="ti ti-search"></i>報到</button>
+  <button data-action="nav" data-view="map"><i class="ti ti-armchair"></i>座位圖</button>
+  <button data-action="nav" data-view="list"><i class="ti ti-list-check"></i>名單<span class="badge hidden" id="navBadge"></span></button>
+</nav>
+
+<div id="sheetRoot"></div>
+<div id="confirmRoot"></div>
+<input type="file" id="csvFile" accept=".csv,text/csv" class="hidden">
+<div class="toast" id="toast"></div>
+
+<script type="module">
+/* ============ 設定區 ============ */
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyBRU6NGN1MpfaIoQbCDfgPXF3VEr3Cmo2U",
+  authDomain: "wedding-2b40a.firebaseapp.com",
+  projectId: "wedding-2b40a",
+  storageBucket: "wedding-2b40a.firebasestorage.app",
+  messagingSenderId: "907272783666",
+  appId: "1:907272783666:web:bb41490acd0e17fdf1b92b",
+  measurementId: "G-SJKQHJX5K0"
+};
+
+const EVENT = { couple: "邱顯毅 & 林宜貞", date: "2027.01.17" };
+
+const SAMPLE_GUESTS = [
+  { name:"王大明&王小華", table:1, tableName:"玫瑰桌", group:"男方親友", phone:"0912-000-001" },
+  { name:"李佳慧", table:1, tableName:"玫瑰桌", group:"男方親友", phone:"0912-000-003" },
+  { name:"張志豪", table:2, tableName:"百合桌", group:"男方同學", phone:"0912-000-004" },
+  { name:"戴研修&陳宜萱", table:2, tableName:"百合桌", group:"男方同學", phone:"0912-000-005" },
+  { name:"林俊宏", table:2, tableName:"百合桌", group:"男方同學", phone:"0912-000-006" },
+  { name:"陳雅婷", table:3, tableName:"牡丹桌", group:"男方同事", phone:"0912-000-007" },
+  { name:"陳建國", table:3, tableName:"牡丹桌", group:"男方同事", phone:"0912-000-008" },
+  { name:"黃怡文", table:3, tableName:"牡丹桌", group:"男方同事", phone:"" },
+  { name:"劉承翰", table:4, tableName:"紫藤桌", group:"女方同學", phone:"0912-000-010" },
+  { name:"劉曉晴", table:4, tableName:"紫藤桌", group:"女方同學", phone:"0912-000-011" },
+  { name:"吳志明", table:4, tableName:"紫藤桌", group:"女方同學", phone:"0912-000-012" },
+  { name:"許雅芳", table:5, tableName:"茉莉桌", group:"女方親友", phone:"0912-000-013" },
+  { name:"許家豪", table:5, tableName:"茉莉桌", group:"女方親友", phone:"0912-000-014", size:2 },
+  { name:"蔡佩君", table:5, tableName:"茉莉桌", group:"女方親友", phone:"0912-000-015" },
+  { name:"鄭宗翰", table:6, tableName:"梔子桌", group:"女方同事", phone:"0912-000-016" },
+  { name:"鄭淑美", table:6, tableName:"梔子桌", group:"女方同事", phone:"0912-000-017" },
+  { name:"林雅雯", table:6, tableName:"梔子桌", group:"女方同事", phone:"0912-000-018" },
+  { name:"楊志偉", table:7, tableName:"芍藥桌", group:"女方親友", phone:"0912-000-019" },
+  { name:"楊美珍", table:7, tableName:"芍藥桌", group:"女方親友", phone:"0912-000-020" },
+  { name:"謝明城", table:7, tableName:"芍藥桌", group:"女方親友", phone:"0912-000-021" },
+  { name:"蘇俊霖", table:8, tableName:"鳶尾桌", group:"男方同學", phone:"0912-000-022" },
+  { name:"蘇雅琪", table:8, tableName:"鳶尾桌", group:"男方同學", phone:"0912-000-023" },
+  { name:"趙文凱", table:8, tableName:"鳶尾桌", group:"男方同學", phone:"0912-000-024" }
+];
+/* ================================ */
+
+const FIREBASE_VERSION = "10.12.2";
+const useFirebase = Boolean(FIREBASE_CONFIG.apiKey && FIREBASE_CONFIG.projectId);
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+const digits = s => String(s ?? "").replace(/\D/g, "");
+const telHref = p => "tel:" + String(p).replace(/[^\d+]/g, "");
+const fmtTime = ms => { if (!ms) return ""; const d = new Date(ms); return `${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")}`; };
+const ls = { get(k, d){ try { const v = localStorage.getItem(k); return v === null ? d : v; } catch { return d; } }, set(k, v){ try { localStorage.setItem(k, v); } catch {} } };
+
+const SPLIT_RE = /\s*[&＆、＋+]\s*/;
+function toRecord(g) {
+  const raw = String(g.name ?? "").trim();
+  const names = raw.split(SPLIT_RE).map(s => s.trim()).filter(Boolean);
+  const main = names[0] || raw;
+  const members = names.length ? [...names] : [main];
+  const size = Math.max(members.length, parseInt(g.size, 10) || 0);
+  const extra = size - members.length;
+  for (let i = 1; i <= extra; i++) members.push(extra === 1 ? `${main} 的同伴` : `${main} 的同伴 ${i}`);
+  return { name: names.join(" & ") || main, table: Number(g.table) || 0, tableName: g.tableName || "", group: g.group || "",
+           phone: g.phone || "", members, arrived: [] };
+}
+function normGuest(x) {
+  const members = Array.isArray(x.members) && x.members.length ? x.members.map(String) : [String(x.name || "")];
+  const arrived = Array.isArray(x.arrived) ? x.arrived.filter(n => members.includes(n)) : (x.checkedIn ? [...members] : []);
+  return { ...x, members, arrived, checkedIn: arrived.length > 0, full: arrived.length >= members.length };
+}
+const sizeOf = g => g.members.length;
+const pendingOf = g => g.members.filter(n => !g.arrived.includes(n));
+const partyTag = g => sizeOf(g) > 1 ? ` <span class="pill muted" style="margin-left:2px">${sizeOf(g)} 位</span>` : "";
+const statusPill = (g, fallback) => g.full ? `<span class="pill green"><i class="ti ti-check"></i>已入場</span>`
+  : g.checkedIn ? `<span class="pill amber">已到 ${g.arrived.length}/${sizeOf(g)}</span>` : fallback;
+
+const state = {
+  flashId: null,
+  pick: new Set(), pickFor: "",
+  guests: [], selectedId: null, highlightTable: null,
+  listTab: "checked", listFilter: "", query: "",
+  sheet: null, staff: ls.get("wedding-staff-name", "接待台"),
+  sync: { pending: false, fromCache: false }
+};
+let store = null;
+let unsubscribeData = null;
+
+/* ---------- 示範模式（本機儲存） ---------- */
+function createLocalStore() {
+  const KEY = "wedding-checkin-demo-v2";
+  const subs = new Set();
+  const seed = () => SAMPLE_GUESTS.map((g, i) => ({ id: "g" + (i + 1), ...toRecord(g), checkedIn: false, checkedInAt: null, checkedInBy: null }));
+  const load = () => { try { const raw = localStorage.getItem(KEY); if (raw) return JSON.parse(raw); } catch {} return seed(); };
+  let guests = load();
+  const emit = () => subs.forEach(cb => cb(guests.map(g => normGuest({ ...g })), { pending: false, fromCache: false }));
+  const save = () => { ls.set(KEY, JSON.stringify(guests)); emit(); };
+  window.addEventListener("storage", e => { if (e.key === KEY) { guests = load(); emit(); } });
+  return {
+    mode: "local",
+    subscribe(cb) { subs.add(cb); cb(guests.map(g => normGuest({ ...g })), { pending: false, fromCache: false }); return () => subs.delete(cb); },
+    async checkIn(id, by, names) {
+      const g = guests.find(x => x.id === id);
+      if (!g) throw new Error("NOT_FOUND");
+      const cur = normGuest(g);
+      const add = names.filter(n => cur.members.includes(n) && !cur.arrived.includes(n));
+      if (!add.length) throw new Error("ALREADY");
+      Object.assign(g, { members: cur.members, arrived: [...cur.arrived, ...add], checkedIn: true,
+                         checkedInAt: cur.arrived.length ? g.checkedInAt : Date.now(), checkedInBy: cur.arrived.length ? g.checkedInBy : by });
+      save(); return add;
+    },
+    async undo(id) { const g = guests.find(x => x.id === id); if (g) { Object.assign(g, { arrived: [], checkedIn: false, checkedInAt: null, checkedInBy: null }); save(); } },
+    async importGuests(list, replace) {
+      if (replace) guests = [];
+      const stamp = Date.now();
+      list.forEach((g, i) => guests.push({ id: `g${stamp}_${i}`, ...g, checkedIn: false, checkedInAt: null, checkedInBy: null }));
+      save();
+    },
+    async reset() { guests = seed(); save(); }
+  };
+}
+
+/* ---------- 同步模式（Firebase） ---------- */
+async function createFirebaseStore() {
+  const base = `https://www.gstatic.com/firebasejs/${FIREBASE_VERSION}`;
+  const [appMod, authMod, fs] = await Promise.all([
+    import(`${base}/firebase-app.js`), import(`${base}/firebase-auth.js`), import(`${base}/firebase-firestore.js`)
+  ]);
+  const app = appMod.initializeApp(FIREBASE_CONFIG);
+  const auth = authMod.getAuth(app);
+  let db;
+  try { db = fs.initializeFirestore(app, { localCache: fs.persistentLocalCache({ tabManager: fs.persistentMultipleTabManager() }) }); }
+  catch { db = fs.getFirestore(app); }
+  const col = fs.collection(db, "guests");
+  let unsub = null;
+  const toGuest = d => {
+    const x = d.data({ serverTimestamps: "estimate" });
+    const at = x.checkedInAt;
+    return {
+      id: d.id, name: x.name || "", table: Number(x.table) || 0, tableName: x.tableName || "",
+      group: x.group || "", phone: x.phone || "", checkedIn: !!x.checkedIn,
+      checkedInAt: at && typeof at.toMillis === "function" ? at.toMillis() : (typeof at === "number" ? at : null),
+      checkedInBy: x.checkedInBy || null, members: x.members, arrived: x.arrived
+    };
+  };
+  return {
+    mode: "firebase",
+    onAuth: cb => authMod.onAuthStateChanged(auth, cb),
+    signIn: (email, pass) => authMod.signInWithEmailAndPassword(auth, email, pass),
+    signOut: () => authMod.signOut(auth),
+    currentEmail: () => auth.currentUser?.email || "",
+    subscribe(cb, onErr) {
+      if (unsub) unsub();
+      unsub = fs.onSnapshot(col, { includeMetadataChanges: true },
+        snap => cb(snap.docs.map(d => normGuest(toGuest(d))), { pending: snap.metadata.hasPendingWrites, fromCache: snap.metadata.fromCache }),
+        onErr);
+      return () => { if (unsub) { unsub(); unsub = null; } };
+    },
+    async checkIn(id, by, names) {
+      const ref = fs.doc(db, "guests", id);
+      return fs.runTransaction(db, async tx => {
+        const snap = await tx.get(ref);
+        if (!snap.exists()) throw new Error("NOT_FOUND");
+        const cur = normGuest(snap.data());
+        const add = names.filter(n => cur.members.includes(n) && !cur.arrived.includes(n));
+        if (!add.length) throw new Error("ALREADY");
+        const upd = { members: cur.members, arrived: [...cur.arrived, ...add], checkedIn: true };
+        if (!cur.arrived.length) { upd.checkedInAt = fs.serverTimestamp(); upd.checkedInBy = by; }
+        tx.update(ref, upd);
+        return add;
+      });
+    },
+    async undo(id) { await fs.updateDoc(fs.doc(db, "guests", id), { arrived: [], checkedIn: false, checkedInAt: null, checkedInBy: null }); },
+    async importGuests(list, replace) {
+      if (replace) {
+        const snap = await fs.getDocs(col);
+        const refs = snap.docs.map(d => d.ref);
+        for (let i = 0; i < refs.length; i += 400) { const b = fs.writeBatch(db); refs.slice(i, i + 400).forEach(r => b.delete(r)); await b.commit(); }
+      }
+      for (let i = 0; i < list.length; i += 400) {
+        const b = fs.writeBatch(db);
+        list.slice(i, i + 400).forEach(g => b.set(fs.doc(col), {
+          name: g.name, table: g.table, tableName: g.tableName || "", group: g.group || "", phone: g.phone || "",
+          members: g.members, arrived: [], checkedIn: false, checkedInAt: null, checkedInBy: null
+        }));
+        await b.commit();
+      }
+    }
+  };
+}
+
+/* ---------- 資料整理 ---------- */
+function getTables() {
+  const map = new Map();
+  state.guests.forEach(g => {
+    if (!map.has(g.table)) map.set(g.table, { num: g.table, name: "", total: 0, arrived: 0 });
+    const t = map.get(g.table);
+    t.total += sizeOf(g); t.arrived += g.arrived.length;
+    if (!t.name && g.tableName) t.name = g.tableName;
+  });
+  return [...map.values()].map(t => ({ ...t, name: t.name || `第 ${t.num} 桌` })).sort((a, b) => a.num - b.num);
+}
+const tableName = num => getTables().find(t => t.num === num)?.name || `第 ${num} 桌`;
+const guestById = id => state.guests.find(g => g.id === id);
+
+function matchGuest(g, q) {
+  if (!q) return true;
+  const ql = q.toLowerCase();
+  const qd = digits(q);
+  return g.name.toLowerCase().includes(ql)
+    || g.members.some(m => m.toLowerCase().includes(ql))
+    || (g.tableName || "").includes(q)
+    || (g.group || "").includes(q)
+    || (qd.length >= 3 && digits(g.phone).includes(qd))
+    || (/^\d{1,2}$/.test(q) && String(g.table) === q);
+}
+
+/* ---------- 畫面 ---------- */
+function renderHeader() {
+  $("couple").textContent = EVENT.couple; $("date").textContent = EVENT.date;
+  $("loginCouple").textContent = EVENT.couple; $("loginDate").textContent = EVENT.date;
+  document.title = `入場登記｜${EVENT.couple}`;
+}
+
+function renderSync() {
+  const el = $("sync"), label = $("syncLabel");
+  el.className = "sync";
+  if (!useFirebase) { el.classList.add("demo"); label.textContent = "示範模式"; el.title = "資料只存在這台裝置"; return; }
+  if (!navigator.onLine || state.sync.fromCache) { el.classList.add("offline"); label.textContent = "離線"; el.title = "網路中斷，顯示的是快取資料"; }
+  else if (state.sync.pending) { el.classList.add("pending"); label.textContent = "同步中"; el.title = "正在上傳變更"; }
+  else { el.classList.add("ok"); label.textContent = "已同步"; el.title = "與其他裝置同步中"; }
+}
+
+function renderStats() {
+  const total = state.guests.reduce((s, g) => s + sizeOf(g), 0);
+  const arrived = state.guests.reduce((s, g) => s + g.arrived.length, 0);
+  const pct = total ? Math.round(arrived / total * 100) : 0;
+  $("stats").innerHTML = `
+    <div class="stat"><div class="stat-num">${total}</div><div class="stat-label">預計人數</div></div>
+    <div class="stat"><div class="stat-num green">${arrived}</div><div class="stat-label">已入場</div></div>
+    <div class="stat"><div class="stat-num">${total - arrived}</div><div class="stat-label">未到場</div></div>
+    <div class="stat"><div class="stat-num">${pct}%</div><div class="stat-label">到場率</div></div>`;
+  $("progressFill").style.width = pct + "%";
+  const badge = $("navBadge");
+  badge.textContent = arrived; badge.classList.toggle("hidden", arrived === 0);
+}
+
+function renderResults() {
+  const q = state.query.trim();
+  $("searchClear").classList.toggle("hidden", !q);
+  $("searchHint").classList.toggle("hidden", !!q || !!state.selectedId);
+  if (!q || (state.selectedId && guestById(state.selectedId)?.name === q)) { $("results").innerHTML = ""; return; }
+  const found = state.guests.filter(g => matchGuest(g, q))
+    .sort((a, b) => (a.full - b.full) || a.table - b.table || a.name.localeCompare(b.name, "zh-Hant"))
+    .slice(0, 30);
+  if (!found.length) { $("results").innerHTML = `<div class="empty"><i class="ti ti-user-question"></i>找不到「${esc(q)}」</div>`; return; }
+  $("results").innerHTML = `<div class="results">${found.map(g => `
+    <button class="result" data-action="select" data-id="${esc(g.id)}">
+      <div class="avatar sm ${g.checkedIn ? "done" : ""}">${esc(g.name.slice(0, 1))}</div>
+      <div class="r-main"><div class="r-name">${esc(g.name)}${partyTag(g)}</div><div class="r-sub">${esc(tableName(g.table))}${g.group ? " · " + esc(g.group) : ""}</div></div>
+      ${statusPill(g, `<span class="pill gold">第 ${g.table} 桌</span>`)}
+    </button>`).join("")}</div>`;
+}
+
+function renderSelected() {
+  const g = state.selectedId && guestById(state.selectedId);
+  if (!g) { $("selected").innerHTML = ""; return; }
+  const t = getTables().find(x => x.num === g.table);
+  const pending = pendingOf(g);
+  const key = g.id + "|" + g.arrived.join(",");
+  if (state.pickFor !== key) { state.pickFor = key; state.pick = new Set(pending); }
+  const picked = pending.filter(n => state.pick.has(n));
+  const multi = sizeOf(g) > 1;
+  const chips = multi ? `<div class="members">${g.members.map(n => {
+      const done = g.arrived.includes(n), on = !done && state.pick.has(n);
+      return `<button class="member ${done ? "done" : on ? "on" : ""}" ${done ? "disabled" : `data-action="pick" data-name="${esc(n)}"`}>
+        <i class="ti ${done ? "ti-circle-check" : on ? "ti-square-check" : "ti-square"}"></i>${esc(n)}${done ? "<small>已入場</small>" : ""}</button>`;
+    }).join("")}</div>` : "";
+  const label = g.checkedIn ? `補登入場（${picked.length} 位）` : multi ? `入場登記（${picked.length} 位）` : "入 場 登 記";
+  $("selected").innerHTML = `
+    <div class="guest-card ${g.full ? "done" : ""}">
+      <div class="gc-top">
+        <div class="avatar ${g.checkedIn ? "done" : ""}">${esc(g.name.slice(0, 1))}</div>
+        <div style="flex:1;min-width:0">
+          <div class="gc-name">${esc(g.name)}</div>
+          <div class="gc-meta">
+            ${g.group ? `<span class="pill muted">${esc(g.group)}</span>` : ""}
+            ${multi ? `<span class="pill muted"><i class="ti ti-users"></i>共 ${sizeOf(g)} 位</span>` : ""}
+            ${statusPill(g, `<span class="pill gold">尚未入場</span>`)}
+          </div>
+        </div>
+      </div>
+      <div class="gc-table">
+        <div class="num">${g.table}</div>
+        <div><div class="t-name">${esc(tableName(g.table))}</div><div class="t-sub">這桌已到 ${t ? t.arrived : 0} / ${t ? t.total : 0} 位</div></div>
+      </div>
+      <div class="phone-row">
+        <i class="ti ti-phone" style="font-size:20px;color:var(--muted)"></i>
+        ${g.phone ? `<span class="ph">${esc(g.phone)}</span><a class="call-btn" href="${esc(telHref(g.phone))}"><i class="ti ti-phone-call"></i>撥打</a>`
+                  : `<span class="ph none">沒有登記電話</span>`}
+      </div>
+      ${chips}
+      ${multi && pending.length ? `<div class="pick-hint">點名字可取消勾選還沒到的人，之後到了再補登</div>` : ""}
+      <div class="gc-actions" style="grid-template-columns:1fr">
+        ${pending.length
+          ? `<button class="btn primary" data-action="checkin" data-mode="pick" data-id="${esc(g.id)}" ${picked.length ? "" : "disabled"}><i class="ti ti-door-enter"></i>${label}</button>`
+          : `<button class="btn success" disabled><i class="ti ti-circle-check"></i>已完成入場登記</button>`}
+      </div>
+      ${g.checkedIn ? `<div class="done-note"><i class="ti ti-clock"></i>${fmtTime(g.checkedInAt)} 由 ${esc(g.checkedInBy || "接待台")} 登記</div>` : ""}
+      <div class="gc-foot">
+        <button class="link-btn" data-action="next"><i class="ti ti-search"></i>查詢下一位</button>
+        ${g.checkedIn ? `<button class="link-btn red" data-action="undo" data-id="${esc(g.id)}"><i class="ti ti-arrow-back-up"></i>取消入場</button>`
+                      : `<button class="link-btn" data-action="open-table" data-table="${g.table}"><i class="ti ti-armchair"></i>看同桌賓客</button>`}
+      </div>
+    </div>`;
+}
+
+function renderTables() {
+  const tables = getTables();
+  if (!tables.length) { $("tables").innerHTML = `<div class="empty" style="grid-column:1/-1"><i class="ti ti-armchair"></i>還沒有賓客資料</div>`; return; }
+  $("tables").innerHTML = tables.map(t => {
+    const p = t.total ? Math.round(t.arrived / t.total * 100) : 0;
+    const cls = [t.num === state.highlightTable ? "hl" : "", t.total && t.arrived === t.total ? "full" : ""].join(" ");
+    return `<button class="tbl ${cls}" data-action="open-table" data-table="${t.num}">
+      <div class="ring" style="--p:${p}%"><div class="ring-in">${t.num}</div></div>
+      <div class="t-name">${esc(t.name)}</div>
+      <div class="t-count"><b>${t.arrived}</b> / ${t.total}</div>
+    </button>`;
+  }).join("");
+}
+
+function renderList() {
+  document.querySelectorAll("#seg button").forEach(b => b.classList.toggle("on", b.dataset.tab === state.listTab));
+  const counts = { checked: 0, pending: 0, all: state.guests.length };
+  state.guests.forEach(g => { if (g.checkedIn) counts.checked++; if (!g.full) counts.pending++; });
+  const labels = { checked: "已報到", pending: "未到", all: "全部" };
+  document.querySelectorAll("#seg button").forEach(b => b.textContent = `${labels[b.dataset.tab]} ${counts[b.dataset.tab]}`);
+
+  let list = state.guests.filter(g => matchGuest(g, state.listFilter.trim()));
+  if (state.listTab === "checked") list = list.filter(g => g.checkedIn).sort((a, b) => (b.checkedInAt || 0) - (a.checkedInAt || 0));
+  else if (state.listTab === "pending") list = list.filter(g => !g.full).sort((a, b) => a.table - b.table || a.name.localeCompare(b.name, "zh-Hant"));
+  else list = list.sort((a, b) => a.table - b.table || a.name.localeCompare(b.name, "zh-Hant"));
+
+  if (!list.length) {
+    const msg = state.listFilter ? "沒有符合的賓客" : state.listTab === "checked" ? "還沒有賓客入場" : state.listTab === "pending" ? "所有賓客都到齊了" : "還沒有賓客資料";
+    $("list").innerHTML = `<div class="empty"><i class="ti ${state.listTab === "pending" && !state.listFilter ? "ti-confetti" : "ti-clock"}"></i>${msg}</div>`;
+    return;
+  }
+  $("list").innerHTML = list.map(g => `
+    <button class="row" data-action="select" data-id="${esc(g.id)}">
+      <div class="avatar sm ${g.checkedIn ? "done" : ""}">${esc(g.name.slice(0, 1))}</div>
+      <div class="r-main"><div class="r-name">${esc(g.name)}${partyTag(g)}</div><div class="r-sub">${esc(tableName(g.table))}${g.group ? " · " + esc(g.group) : ""}</div></div>
+      ${g.checkedIn ? `<div class="r-time"><i class="ti ti-circle-check" style="${g.full ? "" : "color:var(--amber)"}"></i>${sizeOf(g) > 1 ? `${g.arrived.length}/${sizeOf(g)} 位 · ` : ""}${fmtTime(g.checkedInAt)}</div>` : `<span class="pill muted">未到</span>`}
+    </button>`).join("");
+}
+
+function renderSheet() {
+  const root = $("sheetRoot");
+  if (!state.sheet) { root.innerHTML = ""; document.body.style.overflow = ""; return; }
+  document.body.style.overflow = "hidden";
+  let head = "", body = "";
+  if (state.sheet.type === "table") {
+    const num = state.sheet.table;
+    const t = getTables().find(x => x.num === num);
+    const guests = state.guests.filter(g => g.table === num).sort((a, b) => a.name.localeCompare(b.name, "zh-Hant"));
+    head = `<div><h3>第 ${num} 桌・${esc(t?.name || "")}</h3><p>已到 ${t?.arrived || 0} / ${t?.total || 0} 位</p></div>`;
+    body = guests.map(g => `
+      <div class="sheet-row ${g.id === state.flashId ? "flash" : ""}">
+        <div class="avatar sm ${g.checkedIn ? "done" : ""}">${esc(g.name.slice(0, 1))}</div>
+        <div class="r-main"><div class="r-name">${esc(g.name)}${partyTag(g)}</div><div class="r-sub">${g.checkedIn ? `${fmtTime(g.checkedInAt)} 入場` : esc(g.phone || "沒有登記電話")}</div></div>
+        ${g.phone ? `<a class="mini-call" href="${esc(telHref(g.phone))}" aria-label="撥打給${esc(g.name)}"><i class="ti ti-phone"></i></a>` : ""}
+        ${g.full ? `<span class="pill green"><i class="ti ti-check"></i>已入場</span>`
+                 : `<button class="btn primary sm" data-action="checkin" data-id="${esc(g.id)}">${g.checkedIn ? "補登" : "入場"}${sizeOf(g) > 1 ? ` ${pendingOf(g).length} 位` : ""}</button>`}
+      </div>`).join("") || `<div class="empty">這桌沒有賓客</div>`;
+  } else if (state.sheet.type === "tools") {
+    head = `<div><h3>設定與工具</h3><p>${useFirebase ? `同步模式・${esc(store?.currentEmail?.() || "")}` : "示範模式・資料只存在這台裝置"}</p></div>`;
+    body = `
+      <div class="tool"><h4>接待人員名稱</h4><p>會記錄在每筆入場登記上，方便事後查是哪個接待台登記的。</p>
+        <input type="text" id="staffInput" value="${esc(state.staff)}" maxlength="20" placeholder="例如：男方接待台"></div>
+      <div class="tool"><h4>匯入賓客名單</h4><p>CSV 欄位：姓名、桌號、桌名、分類、電話、人數。同一組賓客用 &amp; 連接姓名，例如「戴研修&amp;陳宜萱」。可用 Excel 另存為「CSV UTF-8」。</p>
+        <div class="btns">
+          <button class="btn outline sm" data-action="import" data-mode="append"><i class="ti ti-upload"></i>新增到現有名單</button>
+          <button class="btn danger sm" data-action="import" data-mode="replace"><i class="ti ti-replace"></i>取代全部名單</button>
+          <button class="btn outline sm" data-action="template"><i class="ti ti-file-download"></i>下載範本</button>
+        </div></div>
+      <div class="tool"><h4>匯出報到紀錄</h4><p>下載全部賓客與入場時間，可用 Excel 開啟。</p>
+        <div class="btns"><button class="btn outline sm" data-action="export"><i class="ti ti-download"></i>匯出 CSV</button></div></div>
+      ${useFirebase
+        ? `<div class="tool"><h4>範例資料</h4><p>把 24 位範例賓客上傳到 Firebase，方便測試多台裝置同步。正式名單匯入前建議用「取代全部名單」。</p>
+             <div class="btns"><button class="btn outline sm" data-action="seed"><i class="ti ti-database-import"></i>上傳範例資料</button></div></div>
+           <div class="tool"><h4>帳號</h4><div class="btns"><button class="btn danger sm" data-action="logout"><i class="ti ti-logout"></i>登出</button></div></div>`
+        : `<div class="tool"><h4>重設示範資料</h4><p>清除這台裝置上的所有入場紀錄，還原成範例名單。</p>
+             <div class="btns"><button class="btn danger sm" data-action="reset"><i class="ti ti-refresh"></i>重設</button></div></div>`}`;
+  }
+  root.innerHTML = `<div class="backdrop" data-action="close-sheet-bg">
+    <div class="sheet" role="dialog" aria-modal="true">
+      <div class="sheet-head">${head}<button class="icon-btn" data-action="close-sheet" aria-label="關閉"><i class="ti ti-x"></i></button></div>
+      <div class="sheet-body">${body}</div>
+    </div></div>`;
+  const staffInput = $("staffInput");
+  if (staffInput) staffInput.addEventListener("input", e => { state.staff = e.target.value.trim() || "接待台"; ls.set("wedding-staff-name", state.staff); });
+}
+
+function renderAll() {
+  renderSync(); renderStats(); renderResults(); renderSelected(); renderTables(); renderList();
+  if (state.sheet?.type === "table") renderSheet();
+}
+
+/* ---------- 互動 ---------- */
+function askConfirm({ title, message = "", ok = "確定", danger = false }) {
+  return new Promise(resolve => {
+    const root = $("confirmRoot");
+    root.innerHTML = `<div class="backdrop confirm-wrap" id="cfBg">
+      <div class="confirm" role="alertdialog" aria-modal="true">
+        <h3>${esc(title)}</h3>${message ? `<p>${esc(message)}</p>` : ""}
+        <div class="btns">
+          <button class="btn outline" id="cfNo">返回</button>
+          <button class="btn ${danger ? "danger-solid" : "primary"}" id="cfYes">${esc(ok)}</button>
+        </div>
+      </div></div>`;
+    const done = v => { root.innerHTML = ""; document.removeEventListener("keydown", onKey, true); resolve(v); };
+    const onKey = e => { if (e.key === "Escape") { e.stopPropagation(); done(false); } };
+    document.addEventListener("keydown", onKey, true);
+    $("cfYes").onclick = e => { e.stopPropagation(); done(true); };
+    $("cfNo").onclick = e => { e.stopPropagation(); done(false); };
+    $("cfBg").onclick = e => { if (e.target.id === "cfBg") done(false); };
+    $("cfYes").focus();
+  });
+}
+
+let toastTimer;
+function toast(msg, type = "") {
+  const t = $("toast");
+  t.textContent = msg; t.className = "toast show " + type;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.className = "toast " + type, 2600);
+}
+
+function setView(view) {
+  document.body.dataset.view = view;
+  document.querySelectorAll("#bottomNav button").forEach(b => b.classList.toggle("on", b.dataset.view === view));
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+const isPhone = () => window.matchMedia("(max-width: 767px)").matches;
+
+function selectGuest(id) {
+  const g = guestById(id); if (!g) return;
+  state.selectedId = id; state.highlightTable = g.table;
+  state.query = g.name; $("searchInput").value = g.name;
+  $("searchInput").blur();
+  if (isPhone()) setView("checkin");
+  renderAll();
+  if (!isPhone()) $("viewCheckin").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+async function doCheckIn(id, btn, names) {
+  const g = guestById(id); if (!g) return;
+  if (btn) { btn.disabled = true; btn.innerHTML = `<span class="spinner" style="width:18px;height:18px;border-width:2px"></span>`; }
+  try {
+    const added = await store.checkIn(id, state.staff, names) || names;
+    const i = state.guests.findIndex(x => x.id === id);
+    if (i >= 0) {
+      const cur = state.guests[i];
+      state.guests[i] = normGuest({ ...cur, arrived: [...new Set([...cur.arrived, ...added])],
+        checkedInAt: cur.checkedInAt || Date.now(), checkedInBy: cur.checkedInBy || state.staff });
+    }
+    state.flashId = id; setTimeout(() => { if (state.flashId === id) state.flashId = null; }, 1700);
+    if (navigator.vibrate) navigator.vibrate(30);
+    toast(`${sizeOf(g) > 1 ? `${added.join("、")}（${added.length} 位）` : g.name} 入場成功，請帶往第 ${g.table} 桌`);
+    state.highlightTable = g.table;
+  } catch (e) {
+    const code = e?.message || e?.code || "";
+    if (code === "ALREADY") toast(`${g.name} 已經由其他接待人員登記過了`, "info");
+    else if (code === "NOT_FOUND") toast("找不到這位賓客，名單可能已被更新", "err");
+    else if (String(e?.code).includes("unavailable") || !navigator.onLine) toast("網路不穩，登記沒有成功，請稍後再按一次", "err");
+    else if (String(e?.code).includes("permission")) toast("沒有寫入權限，請確認帳號與 Firestore 規則", "err");
+    else { console.error(e); toast("登記失敗，請再試一次", "err"); }
+  } finally { renderAll(); }
+}
+
+async function doUndo(id) {
+  const g = guestById(id); if (!g) return;
+  if (!await askConfirm({ title: "取消入場登記", message: `確定要取消「${g.name}」的入場登記嗎？\n到場率會一併更新。`, ok: "取消入場", danger: true })) return;
+  try { await store.undo(id); toast(`已取消 ${g.name} 的入場`, "info"); }
+  catch (e) { console.error(e); toast("取消失敗，請再試一次", "err"); }
+}
+
+/* ---------- CSV ---------- */
+function parseCSV(text) {
+  text = text.replace(/^\uFEFF/, "");
+  const rows = []; let row = [], cell = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += c; }
+    else if (c === '"') q = true;
+    else if (c === ",") { row.push(cell); cell = ""; }
+    else if (c === "\n" || c === "\r") { if (c === "\r" && text[i + 1] === "\n") i++; row.push(cell); rows.push(row); row = []; cell = ""; }
+    else cell += c;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter(r => r.some(x => x.trim()));
+}
+function rowsToGuests(rows) {
+  if (rows.length < 2) throw new Error("CSV 沒有資料列");
+  const head = rows[0].map(h => h.trim().toLowerCase());
+  const find = keys => head.findIndex(h => keys.includes(h));
+  const idx = { name: find(["姓名","name","賓客","賓客姓名"]), table: find(["桌號","table","桌次"]), tableName: find(["桌名","tablename","table name"]),
+                group: find(["分類","group","關係","類別"]), phone: find(["電話","phone","手機","聯絡電話"]),
+                size: find(["人數","人数","size","count","預計人數"]) };
+  if (idx.name < 0 || idx.table < 0) throw new Error("找不到「姓名」或「桌號」欄位");
+  const clean = v => String(v ?? "").trim().replace(/^="?|"$/g, "").trim();
+  const out = [];
+  rows.slice(1).forEach((r, i) => {
+    const name = clean(r[idx.name]); const table = parseInt(clean(r[idx.table]), 10);
+    if (!name) return;
+    if (!Number.isFinite(table)) throw new Error(`第 ${i + 2} 列「${name}」的桌號不是數字`);
+    out.push(toRecord({ name, table, tableName: idx.tableName >= 0 ? clean(r[idx.tableName]) : "", group: idx.group >= 0 ? clean(r[idx.group]) : "",
+                        phone: idx.phone >= 0 ? clean(r[idx.phone]) : "", size: idx.size >= 0 ? clean(r[idx.size]) : "" }));
+  });
+  if (!out.length) throw new Error("沒有可匯入的賓客");
+  return out;
+}
+const csvCell = v => { const s = String(v ?? ""); return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+function downloadCSV(filename, rows) {
+  const blob = new Blob(["\uFEFF" + rows.map(r => r.map(csvCell).join(",")).join("\r\n")], { type: "text/csv;charset=utf-8" });
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = filename;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+function exportRecords() {
+  const rows = [["姓名","桌號","桌名","分類","電話","預計人數","實到人數","實到名單","入場狀態","入場時間","登記人員"]];
+  [...state.guests].sort((a, b) => a.table - b.table || a.name.localeCompare(b.name, "zh-Hant")).forEach(g => {
+    rows.push([g.name, g.table, tableName(g.table), g.group, g.phone ? `="${g.phone}"` : "", sizeOf(g), g.arrived.length, g.arrived.join("、"),
+               g.full ? "已入場" : g.checkedIn ? "部分入場" : "未到",
+               g.checkedInAt ? new Date(g.checkedInAt).toLocaleString("zh-TW", { hour12: false }) : "", g.checkedInBy || ""]);
+  });
+  const d = new Date();
+  downloadCSV(`報到紀錄_${d.getMonth() + 1}${String(d.getDate()).padStart(2,"0")}_${fmtTime(d).replace(":","")}.csv`, rows);
+}
+let importMode = "append";
+$("csvFile").addEventListener("change", async e => {
+  const file = e.target.files[0]; e.target.value = "";
+  if (!file) return;
+  try {
+    const list = rowsToGuests(parseCSV(await file.text()));
+    const msg = importMode === "replace"
+      ? `將刪除現有 ${state.guests.length} 筆賓客（包含入場紀錄），改為匯入 ${list.length} 筆、共 ${list.reduce((s, g) => s + g.members.length, 0)} 位。確定嗎？`
+      : `將新增 ${list.length} 筆、共 ${list.reduce((s, g) => s + g.members.length, 0)} 位賓客到現有名單。確定嗎？`;
+    if (!await askConfirm({ title: "匯入賓客名單", message: msg, ok: "匯入", danger: importMode === "replace" })) return;
+    await store.importGuests(list, importMode === "replace");
+    state.selectedId = null; state.highlightTable = null;
+    toast(`已匯入 ${list.length} 筆賓客`);
+  } catch (err) { console.error(err); toast("匯入失敗：" + (err.message || err), "err"); }
+});
+
+/* ---------- 事件 ---------- */
+document.addEventListener("click", async e => {
+  const el = e.target.closest("[data-action]"); if (!el) return;
+  const a = el.dataset.action;
+  if (a === "close-sheet-bg" && e.target !== el) return;
+  switch (a) {
+    case "select": state.sheet = null; renderSheet(); selectGuest(el.dataset.id); break;
+    case "checkin": {
+      const g = guestById(el.dataset.id); if (!g) break;
+      const names = el.dataset.mode === "pick" ? pendingOf(g).filter(n => state.pick.has(n)) : pendingOf(g);
+      if (names.length) await doCheckIn(el.dataset.id, el, names);
+      break;
+    }
+    case "pick": { const n = el.dataset.name; state.pick.has(n) ? state.pick.delete(n) : state.pick.add(n); renderSelected(); break; }
+    case "undo": await doUndo(el.dataset.id); break;
+    case "next": state.selectedId = null; state.query = ""; $("searchInput").value = ""; renderAll(); $("searchInput").focus(); break;
+    case "clear-search": state.query = ""; state.selectedId = null; $("searchInput").value = ""; renderAll(); $("searchInput").focus(); break;
+    case "open-table": state.highlightTable = Number(el.dataset.table); state.sheet = { type: "table", table: Number(el.dataset.table) }; renderTables(); renderSheet(); break;
+    case "open-tools": state.sheet = { type: "tools" }; renderSheet(); break;
+    case "close-sheet": case "close-sheet-bg": state.sheet = null; renderSheet(); break;
+    case "nav": setView(el.dataset.view); break;
+    case "list-tab": state.listTab = el.dataset.tab; renderList(); break;
+    case "import": importMode = el.dataset.mode; $("csvFile").click(); break;
+    case "template": downloadCSV("賓客名單範本.csv", [["姓名","桌號","桌名","分類","電話","人數"],
+      ["戴研修&陳宜萱", 2, "百合桌", "男方同學", "0912-000-005", ""],
+      ["王大明", 1, "玫瑰桌", "男方親友", "0912-000-001", 2],
+      ["李佳慧", 1, "玫瑰桌", "男方親友", "0912-000-003", ""]]); break;
+    case "export": exportRecords(); break;
+    case "seed":
+      if (!await askConfirm({ title: "上傳範例資料", message: `將上傳 ${SAMPLE_GUESTS.length} 筆範例賓客到 Firebase。`, ok: "上傳" })) return;
+      try { await store.importGuests(SAMPLE_GUESTS.map(toRecord), false); toast("範例資料已上傳"); } catch (err) { console.error(err); toast("上傳失敗：" + (err.code || err.message), "err"); }
+      break;
+    case "reset":
+      if (!await askConfirm({ title: "重設示範資料", message: "會清除這台裝置上的所有入場紀錄。", ok: "重設", danger: true })) return;
+      await store.reset(); state.selectedId = null; state.highlightTable = null; state.sheet = null; renderSheet(); toast("已重設示範資料", "info"); break;
+    case "logout":
+      if (!await askConfirm({ title: "登出", message: "登出後需要重新輸入帳號密碼。", ok: "登出", danger: true })) return;
+      state.sheet = null; renderSheet(); await store.signOut(); break;
+  }
+});
+document.addEventListener("keydown", e => { if (e.key === "Escape" && state.sheet && !$("confirmRoot").innerHTML) { state.sheet = null; renderSheet(); } });
+
+$("searchInput").addEventListener("input", e => { state.query = e.target.value; state.selectedId = null; state.highlightTable = null; renderResults(); renderSelected(); renderTables(); });
+$("searchInput").addEventListener("focus", e => e.target.select());
+$("searchInput").addEventListener("keydown", e => {
+  if (e.key !== "Enter") return;
+  const found = state.guests.filter(g => matchGuest(g, state.query.trim()));
+  if (found.length === 1) selectGuest(found[0].id);
+});
+$("listFilter").addEventListener("input", e => { state.listFilter = e.target.value; renderList(); });
+window.addEventListener("online", renderSync);
+window.addEventListener("offline", renderSync);
+
+$("loginForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const btn = $("loginBtn"); btn.disabled = true; $("loginErr").textContent = "";
+  try { await store.signIn($("loginEmail").value.trim(), $("loginPass").value); }
+  catch (err) {
+    const c = err.code || "";
+    $("loginErr").textContent = c.includes("invalid") || c.includes("wrong-password") || c.includes("user-not-found") ? "帳號或密碼錯誤"
+      : c.includes("too-many") ? "嘗試次數過多，請稍後再試" : c.includes("network") ? "網路連線失敗" : "登入失敗：" + c;
+  } finally { btn.disabled = false; }
+});
+
+function onData(list, meta) { state.guests = list; state.sync = meta || state.sync; renderAll(); }
+function onDataErr(err) {
+  console.error(err);
+  toast(String(err.code).includes("permission") ? "沒有讀取權限，請確認帳號是否在 Firestore 規則的名單內" : "資料讀取失敗：" + (err.code || err.message), "err");
+}
+
+/* ---------- 啟動 ---------- */
+async function start() {
+  renderHeader(); renderAll();
+  if (!useFirebase) {
+    store = createLocalStore(); store.subscribe(onData);
+    $("boot").classList.add("hidden");
+    return;
+  }
+  try { store = await createFirebaseStore(); }
+  catch (err) {
+    console.error(err);
+    $("boot").innerHTML = `<div style="padding:24px;text-align:center"><i class="ti ti-cloud-off" style="font-size:36px"></i><p>無法載入 Firebase，請確認網路後重新整理。</p></div>`;
+    return;
+  }
+  store.onAuth(user => {
+    $("boot").classList.add("hidden");
+    if (user) { $("login").classList.add("hidden"); unsubscribeData = store.subscribe(onData, onDataErr); }
+    else {
+      if (unsubscribeData) { unsubscribeData(); unsubscribeData = null; }
+      state.guests = []; state.selectedId = null; renderAll();
+      $("login").classList.remove("hidden");
+    }
+  });
+}
+start();
+</script>
+</body>
+</html>
