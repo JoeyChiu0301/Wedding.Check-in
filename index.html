@@ -303,6 +303,32 @@ input{font-family:inherit;font-size:16px;color:var(--ink)}
 <body data-view="checkin">
 
 <div class="boot" id="boot"><div class="spinner"></div><div>載入中…</div></div>
+<script>
+(function () {
+  function esc(s) { return String(s || "").replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
+  function show(title, detail) {
+    var b = document.getElementById("boot");
+    if (!b || b.classList.contains("hidden") || b.dataset.failed) return;
+    b.dataset.failed = "1";
+    b.innerHTML = '<div style="padding:24px;max-width:440px;text-align:center;line-height:1.7;color:#3B2F2F">' +
+      '<div style="font-size:18px;font-weight:600;color:#B4474B;margin-bottom:8px">' + esc(title) + '</div>' +
+      '<div style="font-size:14px;color:#8A7B74">' + detail + '</div>' +
+      '<button onclick="location.reload()" style="margin-top:18px;height:44px;padding:0 22px;border-radius:12px;border:1.5px solid #EADFD3;background:#fff;font-size:15px">重新整理</button></div>';
+  }
+  window.addEventListener("error", function (e) {
+    if (!e.message) return;
+    show("網頁載入失敗", "錯誤訊息：" + esc(e.message) + (e.lineno ? "（第 " + e.lineno + " 行）" : "") +
+      "<br><br>最常見的原因是貼上 FIREBASE_CONFIG 時格式不對，例如少了逗號或引號，或把 const firebaseConfig = { 也一起貼進去。");
+  });
+  window.addEventListener("unhandledrejection", function (e) {
+    var r = e.reason || {};
+    show("連線 Firebase 失敗", "錯誤訊息：" + esc(r.code || r.message || r) + "<br><br>請確認 FIREBASE_CONFIG 的每個值都和 Firebase 主控台上的一致。");
+  });
+  setTimeout(function () {
+    show("載入時間過長", "已經等了 15 秒還沒完成。請確認網路連線正常，並檢查 FIREBASE_CONFIG 是否完整貼上。");
+  }, 15000);
+})();
+</script>
 
 <div class="login hidden" id="login">
   <div class="login-card">
@@ -345,7 +371,7 @@ input{font-family:inherit;font-size:16px;color:var(--ink)}
       <input id="searchInput" type="search" placeholder="輸入姓名、電話或桌名" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
       <button class="clear hidden" id="searchClear" data-action="clear-search" aria-label="清除"><i class="ti ti-x"></i></button>
     </div>
-    <div class="hint" id="searchHint">可以只輸入部分姓名，或電話末三碼以上</div>
+    <div class="hint" id="searchHint">可以只輸入部分姓名，或電話的其中一段，例如 0975、895、377</div>
     <div id="results"></div>
     <div id="selected"></div>
   </section>
@@ -430,7 +456,10 @@ const useFirebase = Boolean(FIREBASE_CONFIG.apiKey && FIREBASE_CONFIG.projectId)
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
 const digits = s => String(s ?? "").replace(/\D/g, "");
-const telHref = p => "tel:" + String(p).replace(/[^\d+]/g, "");
+const normPhone = s => { let d = digits(s); if (/^8869\d{8}$/.test(d)) d = "0" + d.slice(3); else if (/^9\d{8}$/.test(d)) d = "0" + d; return d; };
+const isMobile = d => /^09\d{8}$/.test(d);
+const fmtPhone = s => { const d = normPhone(s); return isMobile(d) ? `${d.slice(0, 4)}-${d.slice(4, 7)}-${d.slice(7)}` : String(s ?? ""); };
+const telHref = p => "tel:" + normPhone(p);
 const fmtTime = ms => { if (!ms) return ""; const d = new Date(ms); return `${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")}`; };
 const ls = { get(k, d){ try { const v = localStorage.getItem(k); return v === null ? d : v; } catch { return d; } }, set(k, v){ try { localStorage.setItem(k, v); } catch {} } };
 
@@ -444,7 +473,7 @@ function toRecord(g) {
   const extra = size - members.length;
   for (let i = 1; i <= extra; i++) members.push(extra === 1 ? `${main} 的同伴` : `${main} 的同伴 ${i}`);
   return { name: names.join(" & ") || main, table: Number(g.table) || 0, tableName: g.tableName || "", group: g.group || "",
-           phone: g.phone || "", members, arrived: [] };
+           phone: normPhone(g.phone), members, arrived: [] };
 }
 function normGuest(x) {
   const members = Array.isArray(x.members) && x.members.length ? x.members.map(String) : [String(x.name || "")];
@@ -585,6 +614,12 @@ function getTables() {
 const tableName = num => getTables().find(t => t.num === num)?.name || `第 ${num} 桌`;
 const guestById = id => state.guests.find(g => g.id === id);
 
+function phoneMatch(phone, qd) {
+  const d = normPhone(phone);
+  if (!d) return false;
+  return [0, 4, 7].some(s => d.startsWith(qd, s)) || d.endsWith(qd);
+}
+
 function matchGuest(g, q) {
   if (!q) return true;
   const ql = q.toLowerCase();
@@ -593,7 +628,7 @@ function matchGuest(g, q) {
     || g.members.some(m => m.toLowerCase().includes(ql))
     || (g.tableName || "").includes(q)
     || (g.group || "").includes(q)
-    || (qd.length >= 3 && digits(g.phone).includes(qd))
+    || (qd.length >= 3 && phoneMatch(g.phone, qd))
     || (/^\d{1,2}$/.test(q) && String(g.table) === q);
 }
 
@@ -678,7 +713,7 @@ function renderSelected() {
       </div>
       <div class="phone-row">
         <i class="ti ti-phone" style="font-size:20px;color:var(--muted)"></i>
-        ${g.phone ? `<span class="ph">${esc(g.phone)}</span><a class="call-btn" href="${esc(telHref(g.phone))}"><i class="ti ti-phone-call"></i>撥打</a>`
+        ${g.phone ? `<span class="ph">${esc(fmtPhone(g.phone))}</span><a class="call-btn" href="${esc(telHref(g.phone))}"><i class="ti ti-phone-call"></i>撥打</a>`
                   : `<span class="ph none">沒有登記電話</span>`}
       </div>
       ${chips}
@@ -749,7 +784,7 @@ function renderSheet() {
     body = guests.map(g => `
       <div class="sheet-row ${g.id === state.flashId ? "flash" : ""}">
         <div class="avatar sm ${g.checkedIn ? "done" : ""}">${esc(g.name.slice(0, 1))}</div>
-        <div class="r-main"><div class="r-name">${esc(g.name)}${partyTag(g)}</div><div class="r-sub">${g.checkedIn ? `${fmtTime(g.checkedInAt)} 入場` : esc(g.phone || "沒有登記電話")}</div></div>
+        <div class="r-main"><div class="r-name">${esc(g.name)}${partyTag(g)}</div><div class="r-sub">${g.checkedIn ? `${fmtTime(g.checkedInAt)} 入場` : (g.phone ? esc(fmtPhone(g.phone)) : "沒有登記電話")}</div></div>
         ${g.phone ? `<a class="mini-call" href="${esc(telHref(g.phone))}" aria-label="撥打給${esc(g.name)}"><i class="ti ti-phone"></i></a>` : ""}
         ${g.full ? `<span class="pill green"><i class="ti ti-check"></i>已入場</span>`
                  : `<button class="btn primary sm" data-action="checkin" data-id="${esc(g.id)}">${g.checkedIn ? "補登" : "入場"}${sizeOf(g) > 1 ? ` ${pendingOf(g).length} 位` : ""}</button>`}
@@ -759,7 +794,7 @@ function renderSheet() {
     body = `
       <div class="tool"><h4>接待人員名稱</h4><p>會記錄在每筆入場登記上，方便事後查是哪個接待台登記的。</p>
         <input type="text" id="staffInput" value="${esc(state.staff)}" maxlength="20" placeholder="例如：男方接待台"></div>
-      <div class="tool"><h4>匯入賓客名單</h4><p>CSV 欄位：姓名、桌號、桌名、分類、電話、人數。同一組賓客用 &amp; 連接姓名，例如「戴研修&amp;陳宜萱」。可用 Excel 另存為「CSV UTF-8」。</p>
+      <div class="tool"><h4>匯入賓客名單</h4><p>CSV 欄位：姓名、桌號、桌名、分類、電話、人數。電話填 0975895377 或 0975-895-377 都可以，系統會統一存成 10 碼數字。同一組賓客用 &amp; 連接姓名，例如「戴研修&amp;陳宜萱」。可用 Excel 另存為「CSV UTF-8」。</p>
         <div class="btns">
           <button class="btn outline sm" data-action="import" data-mode="append"><i class="ti ti-upload"></i>新增到現有名單</button>
           <button class="btn danger sm" data-action="import" data-mode="replace"><i class="ti ti-replace"></i>取代全部名單</button>
@@ -910,7 +945,7 @@ function downloadCSV(filename, rows) {
 function exportRecords() {
   const rows = [["姓名","桌號","桌名","分類","電話","預計人數","實到人數","實到名單","入場狀態","入場時間","登記人員"]];
   [...state.guests].sort((a, b) => a.table - b.table || a.name.localeCompare(b.name, "zh-Hant")).forEach(g => {
-    rows.push([g.name, g.table, tableName(g.table), g.group, g.phone ? `="${g.phone}"` : "", sizeOf(g), g.arrived.length, g.arrived.join("、"),
+    rows.push([g.name, g.table, tableName(g.table), g.group, g.phone ? `="${normPhone(g.phone)}"` : "", sizeOf(g), g.arrived.length, g.arrived.join("、"),
                g.full ? "已入場" : g.checkedIn ? "部分入場" : "未到",
                g.checkedInAt ? new Date(g.checkedInAt).toLocaleString("zh-TW", { hour12: false }) : "", g.checkedInBy || ""]);
   });
@@ -923,9 +958,11 @@ $("csvFile").addEventListener("change", async e => {
   if (!file) return;
   try {
     const list = rowsToGuests(parseCSV(await file.text()));
-    const msg = importMode === "replace"
+    const bad = list.filter(g => g.phone && !isMobile(g.phone));
+    const warn = bad.length ? `\n\n注意：有 ${bad.length} 筆電話不是 09 開頭的 10 碼手機號碼（例如 ${bad[0].name}：${bad[0].phone}），仍會照原樣匯入。` : "";
+    const msg = (importMode === "replace"
       ? `將刪除現有 ${state.guests.length} 筆賓客（包含入場紀錄），改為匯入 ${list.length} 筆、共 ${list.reduce((s, g) => s + g.members.length, 0)} 位。確定嗎？`
-      : `將新增 ${list.length} 筆、共 ${list.reduce((s, g) => s + g.members.length, 0)} 位賓客到現有名單。確定嗎？`;
+      : `將新增 ${list.length} 筆、共 ${list.reduce((s, g) => s + g.members.length, 0)} 位賓客到現有名單。確定嗎？`) + warn;
     if (!await askConfirm({ title: "匯入賓客名單", message: msg, ok: "匯入", danger: importMode === "replace" })) return;
     await store.importGuests(list, importMode === "replace");
     state.selectedId = null; state.highlightTable = null;
