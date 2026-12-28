@@ -498,6 +498,7 @@ const SAMPLE_GUESTS = [
 ];
 /* ================================ */
 
+const APP_VERSION = "1228-4";   // 每次更新網頁就改這個，方便在「設定」確認裝置跑的是哪一版
 const FIREBASE_VERSION = "10.12.2";
 const useFirebase = Boolean(FIREBASE_CONFIG.apiKey && FIREBASE_CONFIG.projectId);
 const $ = id => document.getElementById(id);
@@ -527,6 +528,7 @@ function normGuest(x) {
   const arrivedCount = Number.isFinite(x.arrivedCount) ? Math.max(0, x.arrivedCount)
     : Array.isArray(x.arrived) ? x.arrived.length : (x.checkedIn ? size : 0);
   return { ...x, members: members.length ? members : [String(x.name || "")], size, arrivedCount, note: String(x.note || ""),
+           rev: Number(x.rev) || 0,
            checkedIn: arrivedCount > 0, full: arrivedCount >= size };
 }
 const sizeOf = g => g.size;
@@ -543,6 +545,8 @@ const statusPill = (g, fallback) => g.full ? `<span class="pill green"><i class=
 
 const state = {
   flashId: null,
+  busy: new Set(),        // 正在登記中的賓客，處理完成前鎖住按鈕
+  confirmed: new Map(),   // Firebase 已確認、但即時同步可能還沒送到的最新資料
   count: 1, countFor: "",
   guests: [], selectedId: null, highlightTable: null,
   listTab: "checked", listFilter: "", query: "",
@@ -569,13 +573,14 @@ function createLocalStore() {
       const g = guests.find(x => x.id === id);
       if (!g) throw new Error("NOT_FOUND");
       const cur = normGuest(g);
-      if (cur.arrivedCount !== base) throw new Error("CONFLICT");
+      if (cur.arrivedCount !== base) throw conflictError(cur);
       if (count < 1 || base + count > cur.size) throw new Error("OVER");
-      Object.assign(g, { size: cur.size, members: cur.members, arrivedCount: base + count, checkedIn: true,
+      Object.assign(g, { size: cur.size, members: cur.members, arrivedCount: base + count, checkedIn: true, rev: cur.rev + 1,
                          checkedInAt: base ? g.checkedInAt : Date.now(), checkedInBy: base ? g.checkedInBy : by });
       delete g.arrived; save();
+      return normGuest({ ...g });
     },
-    async undo(id) { const g = guests.find(x => x.id === id); if (g) { Object.assign(g, { arrivedCount: 0, checkedIn: false, checkedInAt: null, checkedInBy: null }); delete g.arrived; save(); } },
+    async undo(id) { const g = guests.find(x => x.id === id); if (g) { Object.assign(g, { arrivedCount: 0, rev: (g.rev || 0) + 1, checkedIn: false, checkedInAt: null, checkedInBy: null }); delete g.arrived; save(); } },
     async importGuests(list, replace) {
       if (replace) guests = [];
       const stamp = Date.now();
@@ -594,9 +599,14 @@ async function createFirebaseStore() {
   ]);
   const app = appMod.initializeApp(FIREBASE_CONFIG);
   const auth = authMod.getAuth(app);
+  /* Safari 26.4 起（含所有 iPhone、iPad 瀏覽器）會扣住即時同步的資料，等下一筆到了才放行，
+     改用 long polling 讓每次更新都立刻送達。見 firebase-js-sdk issue #9789 */
+  const ua = navigator.userAgent;
+  const isWebKit = /AppleWebKit/.test(ua) && !/Chrome|Chromium|Edg|Android/.test(ua);
+  const transport = isWebKit ? { experimentalForceLongPolling: true } : {};
   let db;
-  try { db = fs.initializeFirestore(app, { localCache: fs.persistentLocalCache({ tabManager: fs.persistentMultipleTabManager() }) }); }
-  catch { db = fs.getFirestore(app); }
+  try { db = fs.initializeFirestore(app, { ...transport, localCache: fs.persistentLocalCache({ tabManager: fs.persistentMultipleTabManager() }) }); }
+  catch (err) { console.warn("無法使用離線快取", err); db = fs.getFirestore(app); }
   const col = fs.collection(db, "guests");
   let unsub = null;
   const toGuest = d => {
@@ -606,7 +616,7 @@ async function createFirebaseStore() {
       id: d.id, name: x.name || "", table: Number(x.table) || 0, tableName: x.tableName || "",
       group: x.group || "", phone: x.phone || "", checkedIn: !!x.checkedIn,
       checkedInAt: at && typeof at.toMillis === "function" ? at.toMillis() : (typeof at === "number" ? at : null),
-      checkedInBy: x.checkedInBy || null, members: x.members, arrived: x.arrived, size: x.size, arrivedCount: x.arrivedCount, note: x.note || ""
+      checkedInBy: x.checkedInBy || null, members: x.members, arrived: x.arrived, size: x.size, arrivedCount: x.arrivedCount, note: x.note || "", rev: x.rev
     };
   };
   return {
@@ -627,15 +637,17 @@ async function createFirebaseStore() {
       return fs.runTransaction(db, async tx => {
         const snap = await tx.get(ref);
         if (!snap.exists()) throw new Error("NOT_FOUND");
-        const cur = normGuest(snap.data());
-        if (cur.arrivedCount !== base) throw new Error("CONFLICT");
+        const cur = normGuest(toGuest(snap));
+        if (cur.arrivedCount !== base) throw conflictError(cur);
         if (count < 1 || base + count > cur.size) throw new Error("OVER");
-        const upd = { size: cur.size, members: cur.members, arrivedCount: base + count, checkedIn: true, arrived: fs.deleteField() };
+        const upd = { size: cur.size, members: cur.members, arrivedCount: base + count, checkedIn: true, rev: cur.rev + 1, arrived: fs.deleteField() };
         if (!base) { upd.checkedInAt = fs.serverTimestamp(); upd.checkedInBy = by; }
         tx.update(ref, upd);
+        return normGuest({ ...cur, arrived: undefined, arrivedCount: base + count, rev: cur.rev + 1,
+                           checkedInAt: base ? cur.checkedInAt : Date.now(), checkedInBy: base ? cur.checkedInBy : by });
       });
     },
-    async undo(id) { await fs.updateDoc(fs.doc(db, "guests", id), { arrivedCount: 0, arrived: fs.deleteField(), checkedIn: false, checkedInAt: null, checkedInBy: null }); },
+    async undo(id) { await fs.updateDoc(fs.doc(db, "guests", id), { arrivedCount: 0, rev: fs.increment(1), arrived: fs.deleteField(), checkedIn: false, checkedInAt: null, checkedInBy: null }); },
     async importGuests(list, replace) {
       if (replace) {
         const snap = await fs.getDocs(col);
@@ -668,6 +680,24 @@ function getTables() {
 }
 const tableName = num => getTables().find(t => t.num === num)?.name || `第 ${num} 桌`;
 const guestById = id => state.guests.find(g => g.id === id);
+
+/* 每次登記或取消，版本號 rev 都會加 1。同步送來的版本比已確認的舊時，保留已確認的資料。 */
+function keepNewest(list) {
+  return list.map(g => {
+    const known = state.confirmed.get(g.id);
+    if (!known) return g;
+    if (g.rev < known.rev) return known;
+    state.confirmed.delete(g.id);
+    return g;
+  });
+}
+function applyConfirmed(g) {
+  const i = state.guests.findIndex(x => x.id === g.id);
+  if (i < 0 || state.guests[i].rev > g.rev) return;
+  if (state.guests[i].rev < g.rev) state.confirmed.set(g.id, g);
+  state.guests[i] = g;
+}
+function conflictError(current) { const e = new Error("CONFLICT"); e.current = current; return e; }
 
 function phoneMatch(phone, qd) {
   const d = normPhone(phone);
@@ -741,6 +771,7 @@ function renderSelected() {
   if (!g) { $("selected").innerHTML = ""; return; }
   const t = getTables().find(x => x.num === g.table);
   const pending = pendingOf(g);
+  const busy = state.busy.has(g.id);
   const key = g.id + "|" + g.arrivedCount;
   if (state.countFor !== key) { state.countFor = key; state.count = Math.max(1, pending); }
   state.count = Math.min(Math.max(1, state.count), Math.max(1, pending));
@@ -776,21 +807,23 @@ function renderSelected() {
       <div class="stepper">
         <div class="lbl"><b>${stepLabel}</b>${stepSub}</div>
         <div class="ctl">
-          <button class="step-btn" data-action="step" data-delta="-1" aria-label="減少一位" ${state.count <= 1 ? "disabled" : ""}><i class="ti ti-minus"></i></button>
+          <button class="step-btn" data-action="step" data-delta="-1" aria-label="減少一位" ${busy || state.count <= 1 ? "disabled" : ""}><i class="ti ti-minus"></i></button>
           <span class="step-num">${state.count}</span>
-          <button class="step-btn" data-action="step" data-delta="1" aria-label="增加一位" ${state.count >= pending ? "disabled" : ""}><i class="ti ti-plus"></i></button>
+          <button class="step-btn" data-action="step" data-delta="1" aria-label="增加一位" ${busy || state.count >= pending ? "disabled" : ""}><i class="ti ti-plus"></i></button>
         </div>
       </div>
 ` : ""}
       <div class="gc-actions" style="grid-template-columns:1fr">
-        ${canCheckin
+        ${busy
+          ? `<button class="btn primary" disabled><span class="spinner" style="width:18px;height:18px;border-width:2px"></span>登記中…</button>`
+          : canCheckin
           ? `<button class="btn primary" data-action="checkin" data-mode="card" data-id="${esc(g.id)}"><i class="ti ti-door-enter"></i>${btnLabel}</button>`
           : `<button class="btn success" disabled><i class="ti ti-circle-check"></i>已完成入場登記${g.size > 1 ? `（${g.arrivedCount} 位）` : ""}</button>`}
       </div>
       ${g.checkedIn ? `<div class="done-note"><i class="ti ti-clock"></i>${fmtTime(g.checkedInAt)} 由 ${esc(g.checkedInBy || "接待台")} 登記${g.size > 1 || g.arrivedCount > 1 ? `・${arrText(g)} 位`.replace("） 位", "）") : ""}</div>` : ""}
       <div class="gc-foot">
         <button class="link-btn" data-action="next"><i class="ti ti-search"></i>查詢下一位</button>
-        ${g.checkedIn ? `<button class="link-btn red" data-action="undo" data-id="${esc(g.id)}"><i class="ti ti-arrow-back-up"></i>取消入場</button>`
+        ${g.checkedIn ? `<button class="link-btn red" data-action="undo" data-id="${esc(g.id)}" ${busy ? "disabled" : ""}><i class="ti ti-arrow-back-up"></i>取消入場</button>`
                       : `<button class="link-btn" data-action="open-table" data-table="${g.table}"><i class="ti ti-armchair"></i>看同桌賓客</button>`}
       </div>
     </div>`;
@@ -845,6 +878,7 @@ function renderList() {
     </button>`).join("");
 }
 
+let sheetHTML = "";   // 視窗目前顯示的內容，用來判斷是否需要更新
 function renderSheet() {
   const root = $("sheetRoot");
   if (!state.sheet) { root.innerHTML = ""; document.body.style.overflow = ""; return; }
@@ -863,10 +897,11 @@ function renderSheet() {
         <div class="r-main"><div class="r-name">${esc(g.name)}${partyTag(g)}${noteIcon(g)}</div><div class="r-sub">${g.checkedIn ? `${fmtTime(g.checkedInAt)} 入場${g.size > 1 || g.arrivedCount > 1 ? `・${arrText(g)}` : ""}` : (g.phone ? esc(fmtPhone(g.phone)) : "沒有登記電話")}</div></div>
         ${g.phone ? `<a class="mini-call" href="${esc(telHref(g.phone))}" aria-label="撥打給${esc(g.name)}"><i class="ti ti-phone"></i></a>` : ""}
         ${g.full ? `<span class="pill green"><i class="ti ti-check"></i>已入場</span>`
+                 : state.busy.has(g.id) ? `<button class="btn primary sm" disabled>登記中…</button>`
                  : `<button class="btn primary sm" data-action="checkin" data-id="${esc(g.id)}">${g.checkedIn ? "補登" : "入場"}${pendingOf(g) > 1 ? ` ${pendingOf(g)} 位` : ""}</button>`}
       </div>`).join("") || `<div class="empty">這桌沒有賓客</div>`;
   } else if (state.sheet.type === "tools") {
-    head = `<div><h3>設定與工具</h3><p>${useFirebase ? `同步模式・${esc(store?.currentEmail?.() || "")}` : "示範模式・資料只存在這台裝置"}</p></div>`;
+    head = `<div><h3>設定與工具</h3><p>${useFirebase ? `同步模式・${esc(store?.currentEmail?.() || "")}` : "示範模式・資料只存在這台裝置"}</p><p>網頁版本 ${APP_VERSION}</p></div>`;
     body = `
       <div class="tool"><h4>接待人員名稱</h4><p>會記錄在每筆入場登記上，方便事後查是哪個接待台登記的。</p>
         <input type="text" id="staffInput" value="${esc(state.staff)}" maxlength="20" placeholder="例如：男方接待台"></div>
@@ -885,11 +920,23 @@ function renderSheet() {
         : `<div class="tool"><h4>重設示範資料</h4><p>清除這台裝置上的所有入場紀錄，還原成範例名單。</p>
              <div class="btns"><button class="btn danger sm" data-action="reset"><i class="ti ti-refresh"></i>重設</button></div></div>`}`;
   }
-  root.innerHTML = `<div class="backdrop" data-action="close-sheet-bg">
+  head += `<button class="icon-btn" data-action="close-sheet" aria-label="關閉"><i class="ti ti-x"></i></button>`;
+  const key = state.sheet.type + "|" + (state.sheet.table ?? "");
+  const html = head + body;
+  if (root.firstElementChild && root.dataset.key === key) {
+    /* 視窗已經開著：只更新內容，不重建外框，避免開啟動畫重播造成閃爍 */
+    if (sheetHTML === html) return;
+    root.querySelector(".sheet-head").innerHTML = head;
+    root.querySelector(".sheet-body").innerHTML = body;
+  } else {
+    root.innerHTML = `<div class="backdrop" data-action="close-sheet-bg">
     <div class="sheet" role="dialog" aria-modal="true">
-      <div class="sheet-head">${head}<button class="icon-btn" data-action="close-sheet" aria-label="關閉"><i class="ti ti-x"></i></button></div>
+      <div class="sheet-head">${head}</div>
       <div class="sheet-body">${body}</div>
     </div></div>`;
+    root.dataset.key = key;
+  }
+  sheetHTML = html;
   const staffInput = $("staffInput");
   if (staffInput) staffInput.addEventListener("input", e => { state.staff = e.target.value.trim() || "接待台"; ls.set("wedding-staff-name", state.staff); });
 }
@@ -945,35 +992,34 @@ function selectGuest(id) {
   if (!isPhone()) $("viewCheckin").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
-async function doCheckIn(id, btn, count) {
-  const g = guestById(id); if (!g || count < 1) return;
+async function doCheckIn(id, count) {
+  const g = guestById(id); if (!g || count < 1 || state.busy.has(id)) return;
   const base = g.arrivedCount;
-  if (btn) { btn.disabled = true; btn.innerHTML = `<span class="spinner" style="width:18px;height:18px;border-width:2px"></span>`; }
+  state.busy.add(id); renderAll();
   try {
-    await store.checkIn(id, state.staff, count, base);
-    const i = state.guests.findIndex(x => x.id === id);
-    if (i >= 0) {
-      const cur = state.guests[i];
-      state.guests[i] = normGuest({ ...cur, arrivedCount: base + count, checkedInAt: cur.checkedInAt || Date.now(), checkedInBy: cur.checkedInBy || state.staff });
-    }
+    applyConfirmed(await store.checkIn(id, state.staff, count, base));
     state.flashId = id; setTimeout(() => { if (state.flashId === id) state.flashId = null; }, 1700);
     if (navigator.vibrate) navigator.vibrate(30);
     toast(`${g.name}${g.size > 1 || count > 1 ? `（${count} 位）` : ""} 入場成功，請帶往第 ${g.table} 桌`);
     state.highlightTable = g.table;
   } catch (e) {
     const code = e?.message || e?.code || "";
-    if (code === "CONFLICT") toast(`${g.name} 剛剛已由其他接待人員登記，請確認人數後再補登`, "info");
+    if (code === "CONFLICT") {
+      applyConfirmed(e.current);
+      toast(`${g.name} 目前${arrText(e.current)}，畫面已更新，這次沒有重複計算`, "info");
+    }
     else if (code === "OVER") toast("入場人數不能超過預計人數", "info");
     else if (code === "NOT_FOUND") toast("找不到這位賓客，名單可能已被更新", "err");
     else if (String(e?.code).includes("unavailable") || !navigator.onLine) toast("網路不穩，登記沒有成功，請稍後再按一次", "err");
     else if (String(e?.code).includes("permission")) toast("沒有寫入權限，請確認帳號與 Firestore 規則", "err");
     else { console.error(e); toast("登記失敗，請再試一次", "err"); }
-  } finally { renderAll(); }
+  } finally { state.busy.delete(id); renderAll(); }
 }
 
 async function doUndo(id) {
   const g = guestById(id); if (!g) return;
   if (!await askConfirm({ title: "取消入場登記", message: `確定要取消「${g.name}」的入場登記嗎？\n到場率會一併更新。`, ok: "取消入場", danger: true })) return;
+  state.confirmed.delete(id);
   try { await store.undo(id); toast(`已取消 ${g.name} 的入場`, "info"); }
   catch (e) { console.error(e); toast("取消失敗，請再試一次", "err"); }
 }
@@ -1058,7 +1104,7 @@ document.addEventListener("click", async e => {
     case "checkin": {
       const g = guestById(el.dataset.id); if (!g) break;
       const count = el.dataset.mode === "card" ? state.count : pendingOf(g);
-      if (count > 0) await doCheckIn(el.dataset.id, el, count);
+      if (count > 0) await doCheckIn(el.dataset.id, count);
       break;
     }
     case "step": {
@@ -1120,7 +1166,7 @@ $("loginForm").addEventListener("submit", async e => {
   } finally { btn.disabled = false; }
 });
 
-function onData(list, meta) { state.guests = list; state.sync = meta || state.sync; renderAll(); }
+function onData(list, meta) { state.guests = keepNewest(list); state.sync = meta || state.sync; renderAll(); }
 function onDataErr(err) {
   console.error(err);
   toast(String(err.code).includes("permission") ? "沒有讀取權限，請確認帳號是否在 Firestore 規則的名單內" : "資料讀取失敗：" + (err.code || err.message), "err");
@@ -1145,7 +1191,7 @@ async function start() {
     if (user) { $("login").classList.add("hidden"); unsubscribeData = store.subscribe(onData, onDataErr); }
     else {
       if (unsubscribeData) { unsubscribeData(); unsubscribeData = null; }
-      state.guests = []; state.selectedId = null; renderAll();
+      state.guests = []; state.confirmed.clear(); state.selectedId = null; renderAll();
       $("login").classList.remove("hidden");
     }
   });
